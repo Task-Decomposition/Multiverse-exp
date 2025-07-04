@@ -1,7 +1,12 @@
 import os
+import sys
 import warnings
 from dataclasses import asdict, dataclass, field
 from typing import Optional
+from accelerate import Accelerator
+# os.environ["TOKENIZERS_PARALLELISM"] = "false"
+# os.environ["OMP_NUM_THREADS"] = "1"
+# os.environ["MKL_NUM_THREADS"] = "1"
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 import logging
@@ -35,13 +40,21 @@ class TrainingConfig:
 
 
 def train():
+    print(f"Running rank {os.environ.get('RANK', 'unknown')}")
+    print("Python executable:", sys.executable)
+    print("Working dir:", os.getcwd())
+
     # parsing input
+    print("Parsing input")
     parser = transformers.HfArgumentParser((TrainingConfig, trl.SFTConfig))
     config, args = parser.parse_args_into_dataclasses()
+    accelerator = Accelerator()
+    accelerator.print(f"Started training on {accelerator.process_index}, local rank {accelerator.local_process_index}")
     log_config = {**asdict(config), **asdict(args)}
     logging.info(f"Training config: {log_config}")
 
     # loading model
+    print("Loading model")
     kwargs = {}
     if "70B" in config.model_name:
         # Removed "low_cpu_mem_usage": True, for 70B, since by default we are in FSDP,
@@ -58,9 +71,11 @@ def train():
     else:
         model = transformers.AutoModelForCausalLM.from_pretrained(config.model_name)
 
+    print("Loading dataset")
     dataset = load_dataset(config.train_file_path)
 
     # setting up trainer
+    print("Loading tokenizer")
     tokenizer = transformers.AutoTokenizer.from_pretrained(
         config.model_name, use_fast=True
     )
@@ -75,11 +90,13 @@ def train():
         # Use a token that is never used
         tokenizer.pad_token = "<|fim_pad|>"
 
+    print("adding special tokens")
     add_and_init_special_tokens(model, tokenizer)
 
     # Only compute loss over assistant responses
     # Verified that it precisely starts where the thinking tokens start and ends with the first pad token
     # via labels being set to -100
+    print("creating collator")
     collator = MultiverseDataCollatorForCompletionOnlyLM(
         instruction_template=instruction_template,
         response_template=response_template,
@@ -87,6 +104,7 @@ def train():
         tokenizer=tokenizer,
         mlm=False,
     )
+    print("preparing trainer")
     args.dataset_text_field = "text"
     # We will truncate the input in our collator, so we set a very large max_seq_length to avoid truncation in tokenizer
     args.max_seq_length = 131072
@@ -95,11 +113,15 @@ def train():
         train_dataset=dataset["train"],
         eval_dataset=dataset["test"] if "test" in dataset else dataset["train"],
         args=args,
-        processing_class=tokenizer,
+        # processing_class=tokenizer,
         data_collator=collator,
     )
-
+    
+    print("trainer initialized")
+    print("starting training")
+    accelerator.print("About to call trainer.train()")
     trainer.train()
+    print("training complete, saving model")
     trainer.save_model(output_dir=args.output_dir)
     tokenizer.save_pretrained(args.output_dir)
     trainer.accelerator.wait_for_everyone()

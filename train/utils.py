@@ -308,7 +308,9 @@ class SequentialSFTTrainer(trl.SFTTrainer):
         
         # If group_by_length is set, still use length-grouped sampler
         if self.args.group_by_length:
+            print("group by length")
             return super()._get_train_sampler()
         else:
             # Use sequential sampler
+            print("Sequential sampler")
             return SequentialSampler(self.train_dataset)
