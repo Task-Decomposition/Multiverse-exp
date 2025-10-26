@@ -1,11 +1,7 @@
 import os
-import sys
 import warnings
 from dataclasses import asdict, dataclass, field
 from typing import Optional
-# os.environ["TOKENIZERS_PARALLELISM"] = "false"
-# os.environ["OMP_NUM_THREADS"] = "1"
-# os.environ["MKL_NUM_THREADS"] = "1"
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 import logging
@@ -13,6 +9,7 @@ import logging
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
+import json
 
 import transformers
 import trl
@@ -39,40 +36,46 @@ class TrainingConfig:
 
 
 def train():
-    print(f"Running rank {os.environ.get('RANK', 'unknown')}")
-    print("Python executable:", sys.executable)
-    print("Working dir:", os.getcwd())
-
     # parsing input
-    print("Parsing input")
     parser = transformers.HfArgumentParser((TrainingConfig, trl.SFTConfig))
+    #parser.add_argument("--deepspeed", type=json.loads)
     config, args = parser.parse_args_into_dataclasses()
+
+    # --- Load DeepSpeed config manually ---
+    # You can override the path by setting an env var: DEEPSPEED_CONFIG=<path>
+    ds_config_path = os.getenv("DEEPSPEED_CONFIG", "train/deepspeed_multiverse.json")
+
+    if not os.path.exists(ds_config_path):
+        raise FileNotFoundError(f"DeepSpeed config not found: {ds_config_path}")
+
+    with open(ds_config_path) as f:
+        ds_config = json.load(f)
+
+    # Assign the loaded dict directly to args.deepspeed
+    args.deepspeed = ds_config
+
     log_config = {**asdict(config), **asdict(args)}
     logging.info(f"Training config: {log_config}")
 
-    # loading model
-    print("Loading model")
-    kwargs = {}
-    if "70B" in config.model_name:
-        # Removed "low_cpu_mem_usage": True, for 70B, since by default we are in FSDP,
-        # it's more efficient to do  "cpu_ram_efficient_loading": true, in fsdp_config.json
-        kwargs = {
-            "device_map": "auto",
-            "torch_dtype": "auto",
-            "attn_implementation": "flash_attention_2",
-            "use_cache": False,
-        }
-        model = transformers.AutoModelForCausalLM.from_pretrained(
-            config.model_name, **kwargs
-        )
-    else:
-        model = transformers.AutoModelForCausalLM.from_pretrained(config.model_name)
+    # Apply Liger kernels for memory-efficient operations
+    '''
+    if getattr(args, 'use_liger', False):
+        from liger_kernel.transformers import apply_liger_kernel_to_qwen2
+        apply_liger_kernel_to_qwen2()
+        logging.info("Applied Liger kernels to Qwen2")
+    '''
 
-    print("Loading dataset")
+    # loading model
+    # For DeepSpeed ZeRO-3, don't use device_map to allow DeepSpeed to handle model sharding
+    model = transformers.AutoModelForCausalLM.from_pretrained(
+        config.model_name,
+        torch_dtype="auto",
+        use_cache=False,
+    )
+
     dataset = load_dataset(config.train_file_path)
 
     # setting up trainer
-    print("Loading tokenizer")
     tokenizer = transformers.AutoTokenizer.from_pretrained(
         config.model_name, use_fast=True
     )
@@ -87,13 +90,11 @@ def train():
         # Use a token that is never used
         tokenizer.pad_token = "<|fim_pad|>"
 
-    print("adding special tokens")
     add_and_init_special_tokens(model, tokenizer)
 
     # Only compute loss over assistant responses
     # Verified that it precisely starts where the thinking tokens start and ends with the first pad token
     # via labels being set to -100
-    print("creating collator")
     collator = MultiverseDataCollatorForCompletionOnlyLM(
         instruction_template=instruction_template,
         response_template=response_template,
@@ -101,24 +102,23 @@ def train():
         tokenizer=tokenizer,
         mlm=False,
     )
-    print("preparing trainer")
     args.dataset_text_field = "text"
     # We will truncate the input in our collator, so we set a very large max_seq_length to avoid truncation in tokenizer
-    args.max_seq_length = 131072
+    #args.max_seq_length = 131072
+    args.max_seq_length = 32768
+    #args.max_seq_length = 16384
     trainer = SequentialSFTTrainer(
         model,
         train_dataset=dataset["train"],
         eval_dataset=dataset["test"] if "test" in dataset else dataset["train"],
         args=args,
-        # processing_class=tokenizer,
+        processing_class=tokenizer,
         data_collator=collator,
     )
-    
-    print("trainer initialized")
-    print("starting training")
+
     trainer.train()
-    print("training complete, saving model")
     trainer.save_model(output_dir=args.output_dir)
+
     tokenizer.save_pretrained(args.output_dir)
     trainer.accelerator.wait_for_everyone()
 
