@@ -23,8 +23,6 @@ torchrun --nproc-per-node ${gpu_count} --master_port 12345 \
     --train_file_path="Multiverse4FM/Multiverse-1K-mixedd" \
     --model_name=${base_model} \
     --warmup_ratio=0.05 \
-    --fsdp="full_shard auto_wrap" \
-    --fsdp_config="train/fsdp_config_qwen_cpu.json" \
     --bf16=True \
     --eval_strategy="no" \
     --logging_steps=1 \

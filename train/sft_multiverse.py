@@ -3,7 +3,6 @@ import sys
 import warnings
 from dataclasses import asdict, dataclass, field
 from typing import Optional
-from accelerate import Accelerator
 # os.environ["TOKENIZERS_PARALLELISM"] = "false"
 # os.environ["OMP_NUM_THREADS"] = "1"
 # os.environ["MKL_NUM_THREADS"] = "1"
@@ -48,8 +47,6 @@ def train():
     print("Parsing input")
     parser = transformers.HfArgumentParser((TrainingConfig, trl.SFTConfig))
     config, args = parser.parse_args_into_dataclasses()
-    accelerator = Accelerator()
-    accelerator.print(f"Started training on {accelerator.process_index}, local rank {accelerator.local_process_index}")
     log_config = {**asdict(config), **asdict(args)}
     logging.info(f"Training config: {log_config}")
 
@@ -119,7 +116,6 @@ def train():
     
     print("trainer initialized")
     print("starting training")
-    accelerator.print("About to call trainer.train()")
     trainer.train()
     print("training complete, saving model")
     trainer.save_model(output_dir=args.output_dir)
